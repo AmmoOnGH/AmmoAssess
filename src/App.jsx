@@ -455,6 +455,9 @@ input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px dott
 .stem-table th{background:rgb(0,30,53);color:#fff;padding:6px 10px;text-align:left;font-weight:500;font-size:13.5px}
 .stem-table td{padding:6px 10px;border:1px solid #d0d0d0;vertical-align:top}
 .stem-table tr:nth-child(even) td{background:#f5f5f5}
+.stem-img{display:block;max-width:100%;height:auto;margin:10px 16px 4px;border:1px solid #c8d4da;border-radius:4px}
+.stem-img-inline{display:block;max-width:100%;height:auto;margin:8px 0;border:1px solid #c8d4da;border-radius:4px}
+.ew.dm .stem-img,.ew.dm .stem-img-inline{border-color:#2a3a4a}
 
 /* Answer panel */
 .ap{background:var(--panel);display:flex;flex-direction:column;overflow:hidden}
@@ -689,7 +692,7 @@ function LoginPage({ onLogin }) {
 // ─────────────────────────────────────────────────────────────────────────────
 // QUESTION MODAL
 // ─────────────────────────────────────────────────────────────────────────────
-const BQ = { stem:"", options:{A:"",B:"",C:"",D:"",E:""}, answer:"A", explanation:"", tags:"" };
+const BQ = { stem:"", options:{A:"",B:"",C:"",D:"",E:""}, answer:"A", explanation:"", tags:"", image:"" };
 function QModal({ initial, onSave, onClose }) {
   const [f,setF]=useState(initial?{...initial,tags:initial.tags.join(", ")}:BQ);
   const [showAns,setShowAns]=useState(false);
@@ -728,6 +731,10 @@ function QModal({ initial, onSave, onClose }) {
       </div>
       <div className="fi"><label>Tags (comma separated)</label>
         <input value={f.tags} onChange={e=>sf("tags",e.target.value)} placeholder="upper GI, physiology, difficulty-3"/>
+      </div>
+      <div className="fi"><label>Image URL (optional)</label>
+        <input value={f.image||""} onChange={e=>sf("image",e.target.value)} placeholder="https://…"/>
+        {f.image&&<img src={f.image} alt="preview" style={{maxWidth:"100%",maxHeight:160,marginTop:6,borderRadius:4,border:"1px solid var(--border)"}}/>}
       </div>
     </Modal>
   );
@@ -1604,8 +1611,22 @@ function ExamMode({ questions, totalTime, username, onFinish, onExit, practiceMo
     });
   }
 
+  function renderStemWithImages(text,qId){
+    // Split on ![alt](url) markdown image syntax
+    const imgRe=/!\[([^\]]*)\]\(([^)]+)\)/g;
+    if(!imgRe.test(text))return renderStemWithHighlights(text,qId);
+    const parts=[];let last=0;let m;imgRe.lastIndex=0;
+    while((m=imgRe.exec(text))!==null){
+      if(m.index>last)parts.push(renderStemWithHighlights(text.slice(last,m.index),qId));
+      parts.push(<img key={m.index} src={m[2]} alt={m[1]||"figure"} className="stem-img-inline"/>);
+      last=m.index+m[0].length;
+    }
+    if(last<text.length)parts.push(renderStemWithHighlights(text.slice(last),qId));
+    return parts;
+  }
+
   function renderStem(text,qId){
-    if(!text.includes('|')&&!text.includes('\n'))return renderStemWithHighlights(text,qId);
+    if(!text.includes('|')&&!text.includes('\n'))return renderStemWithImages(text,qId);
     function parseRow(row){
       const t=row.trim();
       const inner=t.startsWith('|')?t.slice(1):t;
@@ -1628,7 +1649,7 @@ function ExamMode({ questions, totalTime, username, onFinish, onExit, practiceMo
       }
     }
     if(textLines.length>0)segments.push({type:'text',content:textLines.join('\n')});
-    if(segments.length===1&&segments[0].type==='text')return renderStemWithHighlights(text,qId);
+    if(segments.length===1&&segments[0].type==='text')return renderStemWithImages(text,qId);
     return segments.map((seg,si)=>{
       if(seg.type==='table'){
         const rows=seg.rows.filter(r=>!/^[\s|:-]+$/.test(r.trim()));
@@ -1643,12 +1664,12 @@ function ExamMode({ questions, totalTime, username, onFinish, onExit, practiceMo
         );
       }
       const content=seg.content;
-      if(!content.includes('\n'))return renderStemWithHighlights(content,qId);
+      if(!content.includes('\n'))return renderStemWithImages(content,qId);
       const ls=content.split('\n');
       return(
         <span key={si}>
           {ls.flatMap((l,li)=>{
-            const hl=renderStemWithHighlights(l,qId);
+            const hl=renderStemWithImages(l,qId);
             const a=Array.isArray(hl)?hl:[hl];
             return li<ls.length-1?[...a,<br key={`${si}-${li}`}/>]:a;
           })}
@@ -1743,7 +1764,10 @@ function ExamMode({ questions, totalTime, username, onFinish, onExit, practiceMo
         {/* Stem */}
         <div className="sp">
           <div className="shd">{cur+1}</div>
-          <div className="sbody"><div className="stxt" onMouseUp={handleStemMouseUp}>{renderStem(q.stem,q.id)}</div></div>
+          <div className="sbody">
+            {q.image&&<img src={q.image} alt="figure" className="stem-img"/>}
+            <div className="stxt" onMouseUp={handleStemMouseUp}>{renderStem(q.stem,q.id)}</div>
+          </div>
         </div>
         {/* Answer */}
         <div className="ap">
@@ -1925,7 +1949,10 @@ function Results({ questions, answers, flags, onReturn, onLogout }) {
                     {q.tags.map(t=><span key={t} className="qtag">{t}</span>)}
                   </span>
                 </div>
-                <div className="ristem">{q.stem}</div>
+                <div className="ristem">
+                  {q.image&&<img src={q.image} alt="figure" style={{display:"block",maxWidth:"100%",height:"auto",marginBottom:8,borderRadius:4,border:"1px solid var(--border)"}}/>}
+                  {q.stem}
+                </div>
                 <div className="riopts">
                   {["A","B","C","D","E"].map(l=>{
                     let cls="";
