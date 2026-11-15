@@ -1765,7 +1765,6 @@ function ExamMode({ questions, totalTime, username, onFinish, onExit, practiceMo
         <div className="sp">
           <div className="shd">{cur+1}</div>
           <div className="sbody">
-            {q.image&&<img src={q.image} alt="figure" className="stem-img"/>}
             <div className="stxt" onMouseUp={handleStemMouseUp}>{renderStem(q.stem,q.id)}</div>
           </div>
         </div>
