@@ -1,23 +1,15 @@
 import { useState, useEffect, useRef } from "react";
+import Qbank from "./Qbank.jsx";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // STORAGE HELPERS
 // ─────────────────────────────────────────────────────────────────────────────
-const SK = { questions:"_ac_q7x", exams:"_ac_e3k", users:"_ac_u9m", attempts:"_ac_a2p" };
-
-function hashPw(str) {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = (h * 0x01000193) >>> 0;
-  }
-  return h.toString(16).padStart(8,"0");
-}
-
-function makeToken() { return Math.random().toString(36).slice(2)+Date.now().toString(36); }
-function getSession() { try { return JSON.parse(sessionStorage.getItem("_ac_tok")||"null"); } catch { return null; } }
-function setSession(u) { sessionStorage.setItem("_ac_tok", JSON.stringify({...u, tok:makeToken(), at:Date.now()})); }
-function clearSession() { sessionStorage.removeItem("_ac_tok"); }
+// Supabase Auth session. Tokens live for this browser tab only.
+const AUTH_KEY = "_ac_auth";
+function getAuth() { try { return JSON.parse(sessionStorage.getItem(AUTH_KEY)||"null"); } catch { return null; } }
+function setAuth(a) { sessionStorage.setItem(AUTH_KEY, JSON.stringify(a)); }
+function getSession() { return getAuth()?.user || null; }
+function clearSession() { sessionStorage.removeItem(AUTH_KEY); }
 
 function shuffle(arr) {
   const a=[...arr];
@@ -28,7 +20,7 @@ function shuffle(arr) {
 const RATE_WINDOW=60000; const MAX_ATTEMPTS=5;
 function checkRate(uid) {
   try {
-    const key=`_ac_rl_${hashPw(uid.toLowerCase())}`;
+    const key=`_ac_rl_${uid.trim().toLowerCase()}`;
     const raw=sessionStorage.getItem(key);
     const now=Date.now();
     const attempts=raw?JSON.parse(raw).filter(t=>now-t<RATE_WINDOW):[];
@@ -42,57 +34,16 @@ function checkRate(uid) {
   } catch { return {blocked:false}; }
 }
 
-// Runtime string assembly — sensitive values never appear as searchable literals
-// Strings are split, reversed, and XOR-encoded so they don't survive a source search
-function _x(parts,k){return parts.map((p,i)=>p.split("").map((c,j)=>String.fromCharCode(c.charCodeAt(0)^k.charCodeAt((i+j)%k.length))).join("")).join("");}
-function _sa(...f){return f.map(s=>s.split("").reverse().join("")).join("");}
-
-const _uid=()=>_sa("vedo","mma");
-const _sec=()=>_sa("ecin","bojf","gnid","niht","si");
-const _rol=()=>_sa("nim","da");
-const _fn1=()=>_sa("drow","ssap");
-const _fn2=()=>_sa("hsaH","drow","ssap");
-const _fn3=()=>_sa("eman","resu");
-
-function migrateUsers() {
-  const users=ls(SK.users, null);
-  if(!users) {
-    lsSet(SK.users,[{uid:_uid(),phx:hashPw(_sec()),role:_rol()}]);
-    return;
-  }
-  const needsMigration=users.some(u=>u[_fn1()]!==undefined||u[_fn2()]!==undefined||u[_fn3()]!==undefined);
-  if(needsMigration){
-    const migrated=users.map(u=>{
-      const out={};
-      out.uid = u.uid || u[_fn3()] || "";
-      out.phx = u.phx || u[_fn2()] || (u[_fn1()] ? hashPw(u[_fn1()]) : hashPw(_sec()));
-      out.role = u.role || "student";
-      if(u.assignedExam !== undefined) out.assignedExam = u.assignedExam;
-      return out;
-    });
-    lsSet(SK.users,migrated);
-  }
-}
-
 const DEMO_QUESTIONS = [
   { id:"dq1", stem:"A 58-year-old man presents with 3 months of progressive dysphagia (solids then liquids) and 8 kg weight loss. He has a 30 pack-year smoking history and drinks 30 standard drinks/week. He appears cachectic. What is the MOST likely diagnosis?", options:{A:"Achalasia",B:"Oesophageal adenocarcinoma",C:"Oesophageal squamous cell carcinoma",D:"Diffuse oesophageal spasm",E:"Plummer-Vinson syndrome"}, answer:"C", explanation:"Progressive dysphagia (solids → liquids), significant weight loss, heavy smoking and high alcohol intake in an older male strongly favours oesophageal SCC. SCC is classically associated with smoking and alcohol; adenocarcinoma is more associated with GORD/Barrett's.", tags:["upper GI","oncology","difficulty-3"], dateAdded:"2026-03-20" },
   { id:"dq2", stem:"A 34-year-old woman has intermittent dysphagia to both solids and liquids for 2 years, with regurgitation of undigested food and nocturnal cough. A barium swallow shows a 'bird-beak' appearance at the GOJ. What is the PRIMARY pathophysiological mechanism?", options:{A:"Hypertrophy of the circular muscle increasing LOS pressure",B:"Loss of inhibitory myenteric neurons causing failure of LOS relaxation",C:"Metaplastic replacement of squamous by columnar epithelium",D:"Oesophageal wall fibrosis from chronic acid reflux",E:"Upper oesophageal sphincter dysfunction from CN X palsy"}, answer:"B", explanation:"This is achalasia. Loss of inhibitory (nitrergic) neurons in the myenteric plexus causes failure of LOS relaxation and absent peristalsis. The 'bird-beak' is pathognomonic.", tags:["upper GI","physiology","difficulty-3"], dateAdded:"2026-03-20" },
   { id:"dq3", stem:"A 45-year-old obese woman with a 5-year history of heartburn/regurgitation is on omeprazole 20 mg daily with partial relief. Endoscopy reveals salmon-coloured mucosa 3 cm above the GOJ; biopsy confirms intestinal metaplasia. What is the MOST appropriate next step?", options:{A:"Increase omeprazole to 40 mg BD and repeat endoscopy in 5 years",B:"Urgent surgical referral for oesophagectomy",C:"Endoscopic surveillance with biopsies every 2–3 years",D:"Immediate referral for endoscopic mucosal resection",E:"Cease omeprazole and trial H2 receptor antagonist"}, answer:"C", explanation:"Non-dysplastic Barrett's oesophagus is managed with high-dose PPI and endoscopic surveillance every 2–3 years per current guidelines.", tags:["upper GI","gastroenterology","difficulty-2"], dateAdded:"2026-03-21" },
 ];
 
-const DEFAULT_USERS = [{ uid:_uid(), phx:hashPw(_sec()), role:_rol() }];
-
-function ls(key, fallback) {
-  try { const v=localStorage.getItem(key); return v?JSON.parse(v):fallback; } catch { return fallback; }
-}
-function lsSet(key, val) { localStorage.setItem(key, JSON.stringify(val)); }
 function genId() { return Date.now().toString(36)+Math.random().toString(36).slice(2); }
 function fmt(s) {
   return `${String(Math.floor(s/3600)).padStart(2,"0")}:${String(Math.floor((s%3600)/60)).padStart(2,"0")}:${String(s%60).padStart(2,"0")}`;
 }
-
-// Run migration once at module load
-migrateUsers();
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SUPABASE CLIENT
@@ -100,12 +51,44 @@ migrateUsers();
 const SB_URL = "https://cxvoqonhsfqemgzikwbr.supabase.co";
 const SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImN4dm9xb25oc2ZxZW1nemlrd2JyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQxNzgxMDgsImV4cCI6MjA4OTc1NDEwOH0.59JLv6iWRSh95TNDHfNemoO5Ou4odsUm84JASMH6-mc";
 
+// Logins are usernames; Supabase Auth needs an email, so one is derived.
+const EMAIL_DOMAIN = "ammo-assess.local";
+const toEmail = username => `${username.trim().toLowerCase()}@${EMAIL_DOMAIN}`;
+
+async function authFetch(path, body, token) {
+  const res = await fetch(`${SB_URL}/auth/v1/${path}`, {
+    method: "POST",
+    headers: { "apikey": SB_KEY, "Content-Type": "application/json", ...(token?{Authorization:`Bearer ${token}`}:{}) },
+    body: JSON.stringify(body||{}),
+  });
+  const text = await res.text();
+  const json = text ? JSON.parse(text) : {};
+  if (!res.ok) { const e=new Error(json.msg||json.error_description||json.message||"Request failed"); e.status=res.status; throw e; }
+  return json;
+}
+
+const toTokens = t => ({ access:t.access_token, refresh:t.refresh_token, expires:Date.now()+t.expires_in*1000 });
+
+// Access tokens last about an hour, shorter than a long exam, so renew them.
+// One shared promise: refresh tokens rotate and must not be used twice.
+let refreshing = null;
+async function accessToken() {
+  const a = getAuth();
+  if (!a) throw new Error("Please log in again.");
+  if (a.expires - Date.now() > 60000) return a.access;
+  refreshing = refreshing || authFetch("token?grant_type=refresh_token", { refresh_token:a.refresh })
+    .then(t => { const next={...a, ...toTokens(t)}; setAuth(next); return next.access; })
+    .finally(() => { refreshing = null; });
+  return refreshing;
+}
+
 async function sbFetch(path, opts={}) {
+  const token = await accessToken();
   const res = await fetch(`${SB_URL}/rest/v1/${path}`, {
     ...opts,
     headers: {
       "apikey": SB_KEY,
-      "Authorization": `Bearer ${SB_KEY}`,
+      "Authorization": `Bearer ${token}`,
       "Content-Type": "application/json",
       "Prefer": "return=representation",
       ...(opts.headers||{}),
@@ -116,9 +99,19 @@ async function sbFetch(path, opts={}) {
   return text ? JSON.parse(text) : [];
 }
 
+// Supabase returns at most 1000 rows per request, so read in pages.
+async function sbFetchAll(path) {
+  const all = [];
+  for (;;) {
+    const rows = await sbFetch(`${path}&limit=1000&offset=${all.length}`);
+    all.push(...rows);
+    if (rows.length < 1000) return all;
+  }
+}
+
 // Load all questions from Supabase — each row has {id, data}
 async function dbLoadQuestions() {
-  const rows = await sbFetch("questions?select=id,data&order=created_at.asc");
+  const rows = await sbFetchAll("questions?select=id,data&order=created_at.asc,id.asc");
   return rows.map(r => ({ ...r.data, _dbId: r.id }));
 }
 
@@ -163,34 +156,42 @@ async function dbDeleteExam(ex) {
 }
 
 // ── User helpers ──
-async function dbLoadUsers() {
-  const rows = await sbFetch("users?select=id,data&order=created_at.asc");
-  return rows.map(r => ({ ...r.data, _dbId: r.id }));
+const toUser = p => ({ id:p.id, uid:p.username, role:p.role, assignedExam:p.assigned_exam });
+
+async function signIn(username, password) {
+  const t = await authFetch("token?grant_type=password", { email:toEmail(username), password });
+  setAuth({ ...toTokens(t), user:null });
+  try {
+    const [p] = await sbFetch(`profiles?select=*&id=eq.${t.user.id}`);
+    if (!p || (p.role!=="admin" && p.role!=="student")) throw new Error("This login has no access yet.");
+    const user = toUser(p);
+    setAuth({ ...getAuth(), user });
+    return user;
+  } catch(e) { clearSession(); throw e; }
 }
 
-async function dbSaveUser(u) {
-  const { _dbId, ...data } = u;
-  if (_dbId) {
-    await sbFetch(`users?id=eq.${_dbId}`, { method:"PATCH", body: JSON.stringify({ data }) });
-    return { ...data, _dbId };
-  } else {
-    const rows = await sbFetch("users", { method:"POST", body: JSON.stringify({ data }) });
-    return { ...data, _dbId: rows[0]?.id };
-  }
+function signOut() {
+  const a = getAuth();
+  clearSession();
+  if (a) authFetch("logout?scope=local", {}, a.access).catch(()=>{});
+}
+
+async function dbLoadUsers() {
+  const rows = await sbFetch("profiles?select=*&order=created_at.asc");
+  return rows.map(toUser);
+}
+
+// signup does not replace the admin's own session, because tokens are only stored by signIn.
+async function dbCreateUser({ uid, password, role, assignedExam }) {
+  const created = await authFetch("signup", { email:toEmail(uid), password });
+  const id = created.user?.id || created.id;
+  const rows = await sbFetch(`profiles?id=eq.${id}`, { method:"PATCH", body: JSON.stringify({ role, assigned_exam:assignedExam||"" }) });
+  if (!rows.length) throw new Error("Login created but no access was granted.");
+  return toUser(rows[0]);
 }
 
 async function dbDeleteUser(u) {
-  if (u._dbId) await sbFetch(`users?id=eq.${u._dbId}`, { method:"DELETE" });
-}
-
-// Seed the default admin if the users table is empty
-async function dbSeedAdmin() {
-  try {
-    const existing = await dbLoadUsers();
-    if (existing.length === 0) {
-      await dbSaveUser({ uid:_uid(), phx:hashPw(_sec()), role:_rol() });
-    }
-  } catch(e) { console.warn("seed:", e.message); }
+  await sbFetch("rpc/admin_delete_user", { method:"POST", body: JSON.stringify({ target:u.id }) });
 }
 
 // ── Result helpers ──
@@ -200,7 +201,7 @@ async function dbSaveResult(r) {
 }
 
 async function dbLoadResults() {
-  const rows = await sbFetch("results?select=id,data,created_at&order=created_at.desc");
+  const rows = await sbFetchAll("results?select=id,data,created_at&order=created_at.desc,id.desc");
   return rows.map(r => ({ ...r.data, _dbId: r.id, createdAt: r.created_at }));
 }
 
@@ -640,20 +641,9 @@ function LoginPage({ onLogin }) {
     if(rate.blocked){setLocked(true);setWait(rate.wait);setErr(`Too many attempts. Wait ${rate.wait}s.`);return;}
     setLoading(true);
     try {
-      const users = await dbLoadUsers();
-      // Fall back to localStorage if Supabase empty (first run before seed)
-      const pool = users.length > 0 ? users : ls(SK.users, DEFAULT_USERS);
-      const m = pool.find(u => u.uid.toLowerCase()===un.trim().toLowerCase() && u.phx===hashPw(pw));
-      if(!m){ setErr("Incorrect credentials."); return; }
-      setSession(m);
-      onLogin(m);
+      onLogin(await signIn(un, pw));
     } catch(e) {
-      // Network issue — fall back to localStorage
-      const pool = ls(SK.users, DEFAULT_USERS);
-      const m = pool.find(u => u.uid.toLowerCase()===un.trim().toLowerCase() && u.phx===hashPw(pw));
-      if(!m){ setErr("Incorrect credentials."); return; }
-      setSession(m);
-      onLogin(m);
+      setErr(e.status===400 ? "Incorrect credentials." : e.message);
     } finally {
       setLoading(false);
     }
@@ -746,14 +736,15 @@ function QModal({ initial, onSave, onClose }) {
 function UModal({ onSave, onClose, exams }) {
   const [un,setUn]=useState(""); const [pw,setPw]=useState(""); const [role,setRole]=useState("student"); const [ae,setAe]=useState("");
   function save() {
-    if(!un.trim()||!pw.trim())return alert("ID and key required.");
-    onSave({uid:un.trim(),phx:hashPw(pw),role,assignedExam:role==="student"?ae:""});
+    if(!/^[A-Za-z0-9._-]+$/.test(un.trim()))return alert("ID may use letters, numbers, dot, dash and underscore.");
+    if(pw.length<8)return alert("Key must be at least 8 characters.");
+    onSave({uid:un.trim(),password:pw,role,assignedExam:role==="student"?ae:""});
   }
   return (
     <Modal title="Add Login" onClose={onClose}
       footer={<><button className="btn bw" onClick={onClose}>Cancel</button><button className="btn ba" onClick={save}>Create Login</button></>}>
       <div className="fi"><label>ID</label><input value={un} onChange={e=>setUn(e.target.value)} placeholder="e.g. Mock1"/></div>
-      <div className="fi"><label>Key</label><input value={pw} onChange={e=>setPw(e.target.value)} placeholder="e.g. ILoveExams"/></div>
+      <div className="fi"><label>Key</label><input value={pw} onChange={e=>setPw(e.target.value)} type="password" placeholder="At least 8 characters"/></div>
       <div className="fi"><label>Role</label>
         <select value={role} onChange={e=>setRole(e.target.value)}>
           <option value="student">Student (exam only)</option>
@@ -1192,21 +1183,14 @@ function AdminUsers({ exams }) {
   },[]);
 
   function addU(u){
-    dbSaveUser(u)
-      .then(saved=>{
-        setUsers(prev=>{
-          if(prev.find(x=>x.uid.toLowerCase()===saved.uid.toLowerCase())){
-            alert("ID already exists."); return prev;
-          }
-          return [...prev,saved];
-        });
-        setShowAdd(false);
-      })
+    if(users.some(x=>x.uid.toLowerCase()===u.uid.toLowerCase())) return alert("ID already exists.");
+    dbCreateUser(u)
+      .then(saved=>{ setUsers(prev=>[...prev,saved]); setShowAdd(false); })
       .catch(e=>alert("Save failed: "+e.message));
   }
 
   function delU(u){
-    if(u.uid===_uid()){alert("Cannot delete primary admin.");return;}
+    if(u.id===getSession()?.id){alert("You cannot delete your own login.");return;}
     if(!window.confirm(`Delete "${u.uid}"?`))return;
     dbDeleteUser(u)
       .then(()=>setUsers(prev=>prev.filter(x=>x.uid!==u.uid)))
@@ -1408,7 +1392,7 @@ function AdminResults({ exams }) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // ─────────────────────────────────────────────────────────────────────────────
-function AdminShell({ user, onLogout }) {
+function AdminShell({ user, onLogout, onHome }) {
   const [tab,setTab]=useState("questions");
   const [questions,setQuestions]=useState([]);
   const [exams,setExams]=useState([]);
@@ -1431,6 +1415,7 @@ function AdminShell({ user, onLogout }) {
           {tabs.map(t=><button key={t.id} className={`a-nb${tab===t.id?" on":""}`} onClick={()=>setTab(t.id)}>{t.ic}{t.label}</button>)}
         </nav>
         <div className="a-ui">{Ic.user}<strong>{user.uid}</strong>
+          <button className="btn bg sm" style={{marginLeft:4}} onClick={onHome}>Home</button>
           <button className="btn bg sm" style={{marginLeft:4}} onClick={onLogout}>{Ic.logout} Logout</button>
         </div>
       </div>
@@ -2077,6 +2062,27 @@ function Results({ questions, answers, flags, onReturn, onLogout }) {
 // ─────────────────────────────────────────────────────────────────────────────
 // STUDENT LANDING
 // ─────────────────────────────────────────────────────────────────────────────
+function HomeChoice({ user, onPick, onLogout }) {
+  return (
+    <div className="sl-wrap">
+      <style>{CSS}</style>
+      <div className="lp-bg-fallback"/>
+      <div className="lp-bg"/>
+      <div className="sl-card">
+        <div className="sl-card-hdr"><div className="lp-logo">ammo/<em>assess</em></div></div>
+        <div className="sl-body">
+          <div className="sl-user-banner"><strong>You are logged in as user {user.uid}</strong></div>
+          <div className="sl-actions">
+            <button className="lp-btn" onClick={()=>onPick(user.role==="admin"?"admin":"student")}>{user.role==="admin"?"Admin":"Exams"}</button>
+            <button className="lp-btn" onClick={()=>onPick("qbank")}>Qbank</button>
+            <button className="lp-btn" style={{background:"rgb(0,30,53)",borderColor:"rgb(0,30,53)"}} onClick={onLogout}>Logout</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function StudentLanding({ user, exams, onPrepare, onStart, onLogout }) {
   const [pin,setPin]=useState("");
   const [loadingQs,setLoadingQs]=useState(false);
@@ -2147,7 +2153,7 @@ function StudentLanding({ user, exams, onPrepare, onStart, onLogout }) {
 export default function App() {
   const existingSession = getSession();
   const [user,setUser]=useState(existingSession);
-  const [screen,setScreen]=useState(existingSession?(existingSession.role==="admin"?"admin":"student"):"login");
+  const [screen,setScreen]=useState(existingSession?"home":"login");
   const [examQs,setExamQs]=useState([]);
   const [examTime,setExamTime]=useState(0);
   const [examMeta,setExamMeta]=useState({name:"",id:""});
@@ -2156,9 +2162,6 @@ export default function App() {
   const [studentExam,setStudentExam]=useState(null);
   const [loadingExam,setLoadingExam]=useState(false);
   const [examDataReady,setExamDataReady]=useState(false);
-
-  // Seed default admin into Supabase on first load
-  useEffect(()=>{ dbSeedAdmin(); },[]);
 
   // When a student logs in, load all exams from Supabase
   useEffect(()=>{
@@ -2170,8 +2173,8 @@ export default function App() {
       .finally(()=>setLoadingExam(false));
   },[user]);
 
-  function login(u){setUser(u);setScreen(u.role==="admin"?"admin":"student");}
-  function logout(){clearSession();setUser(null);setScreen("login");setResults(null);setStudentExam(null);}
+  function login(u){setUser(u);setScreen("home");}
+  function logout(){signOut();setUser(null);setScreen("login");setResults(null);setStudentExam(null);}
   function prepareExam(){setExamDataReady(false);setScreen("loading");}
   function startExam(qs,time,name="",id="",practiceMode=false){
     setExamQs(shuffle(qs));setExamTime(time);
@@ -2209,9 +2212,12 @@ export default function App() {
     setScreen("results");
   }
   function returnHome(){setResults(null);setScreen(user?.role==="admin"?"admin":"student");}
+  function home(){setScreen("home");}
 
   if(screen==="login") return <LoginPage onLogin={login}/>;
-  if(screen==="admin") return <AdminShell user={user} onLogout={logout}/>;
+  if(screen==="home") return <HomeChoice user={user} onPick={setScreen} onLogout={logout}/>;
+  if(screen==="qbank") return <Qbank api={{sbFetch,sbFetchAll}} shuffle={shuffle} baseCss={CSS} onExit={home}/>;
+  if(screen==="admin") return <AdminShell user={user} onLogout={logout} onHome={home}/>;
 
   if(screen==="student") {
     if(loadingExam) return (
