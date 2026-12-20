@@ -1450,13 +1450,15 @@ function getAmberMsg(timeLeft, totalTime) {
   return null;
 }
 
-function ExamMode({ questions, totalTime, username, onFinish, onExit, practiceMode }) {
+// `bank` is only passed by the qbank: saved state, a change hook and an extra panel.
+function ExamMode({ questions, totalTime, username, onFinish, onExit, practiceMode, bank }) {
   const [cur,setCur]=useState(0);
-  const [ans,setAns]=useState({});
-  const [flags,setFlags]=useState({});
-  const [submitted,setSubmitted]=useState({});
+  const [ans,setAns]=useState(bank?.initialAnswers||{});
+  const [flags,setFlags]=useState(bank?.initialFlags||{});
+  const [submitted,setSubmitted]=useState(bank?.initialSubmitted||{});
+  useEffect(()=>{ bank?.onChange(ans,flags,submitted); },[ans,flags,submitted]);
   const [tLeft,setTLeft]=useState(totalTime);
-  const [amberMsg,setAmberMsg]=useState(`Exam time: ${Math.round(totalTime/60)} minutes`);
+  const [amberMsg,setAmberMsg]=useState(bank?.untimed?null:`Exam time: ${Math.round(totalTime/60)} minutes`);
   const [showCalc,setShowCalc]=useState(false);
   const [calcExpr,setCalcExpr]=useState("");
   const [navOpen,setNavOpen]=useState(true);
@@ -1537,6 +1539,7 @@ function ExamMode({ questions, totalTime, username, onFinish, onExit, practiceMo
   },[showCalc,cur,questions,practiceMode,submitted,ans]);
 
   useEffect(()=>{
+    if(bank?.untimed) return;
     amberR.current=setTimeout(()=>setAmberMsg(null),30000);
     timerR.current=setInterval(()=>{
       setTLeft(t=>{
@@ -1552,8 +1555,8 @@ function ExamMode({ questions, totalTime, username, onFinish, onExit, practiceMo
 
   useEffect(()=>{if(tLeft===0)onFinish(ans,flags);},[tLeft]);
 
-  const q=questions[cur];
-  const warn=tLeft<300;
+  const q=questions[Math.min(cur,questions.length-1)];
+  const warn=!bank?.untimed&&tLeft<300;
 
   function handleStemMouseUp(){
     if(!highlightOn) return;
@@ -1677,8 +1680,8 @@ function ExamMode({ questions, totalTime, username, onFinish, onExit, practiceMo
         <button className="tbb" onClick={()=>setShowCalc(s=>!s)}>{ExIc.calculator}<span>Calculator</span></button>
         <button className={`tbb${darkMode?" tbb-on":""}`} onClick={()=>setDarkMode(d=>!d)}>{ExIc.colour}<span>Colour</span></button>
         <div className={`tt${warn?" w":""}`}>
-          <span className="tv">{fmt(tLeft)}</span>
-          <span className="tl">Time Remaining</span>
+          <span className="tv">{bank?.untimed?"--:--":fmt(tLeft)}</span>
+          <span className="tl">{bank?.untimed?"Untimed":"Time Remaining"}</span>
         </div>
         <button className="tbb">{ExIc.notes}<span>Notes</span></button>
         <button className={`tbb${highlightOn?" tbb-on":""}`} onClick={()=>setHighlightOn(h=>!h)}>{ExIc.highlight}<span>Highlight</span></button>
@@ -1758,7 +1761,7 @@ function ExamMode({ questions, totalTime, username, onFinish, onExit, practiceMo
         <div className="ap">
           <div className="ahd">
             <span>Answer</span>
-            {practiceMode&&<span style={{fontSize:10,fontWeight:700,background:"rgba(46,125,50,.25)",color:"#c8e6c9",borderRadius:20,padding:"2px 9px",letterSpacing:".05em"}}>PRACTICE</span>}
+            {practiceMode&&<span style={{fontSize:10,fontWeight:700,background:"rgba(46,125,50,.25)",color:"#c8e6c9",borderRadius:20,padding:"2px 9px",letterSpacing:".05em"}}>{bank?bank.label:"PRACTICE"}</span>}
           </div>
           <div className="flag-row">
             <span className="mb2">[1 mark]</span>
@@ -1798,9 +1801,10 @@ function ExamMode({ questions, totalTime, username, onFinish, onExit, practiceMo
             {practiceMode&&submitted[q.id]&&q.explanation&&(
               <div style={{margin:"10px 0 4px",background:darkMode?"#1a2838":"#eef4ff",border:`1.5px solid ${darkMode?"#2a4a6a":"#b3cef5"}`,borderRadius:5,padding:"13px 14px"}}>
                 <div style={{fontSize:10,fontWeight:700,textTransform:"uppercase",letterSpacing:".07em",color:"var(--teal)",marginBottom:7}}>Explanation</div>
-                <div style={{fontSize:14,lineHeight:1.65,color:"var(--text)"}}>{q.explanation}</div>
+                <div style={{fontSize:14,lineHeight:1.65,color:"var(--text)",whiteSpace:"pre-wrap"}}>{q.explanation}</div>
               </div>
             )}
+            {bank&&submitted[q.id]&&bank.panel(q)}
           </div>
         </div>
       </div>
@@ -2226,7 +2230,7 @@ export default function App() {
   if(screen==="home") return user.role==="admin"
     ? <AdminHome user={user} sbFetch={sbFetch} baseCss={CSS} onPick={setScreen} onLogout={logout}/>
     : <HomeChoice user={user} onPick={setScreen} onLogout={logout}/>;
-  if(screen==="qbank") return <Qbank api={{sbFetch,sbFetchAll}} shuffle={shuffle} baseCss={CSS} onExit={home}/>;
+  if(screen==="qbank") return <Qbank api={{sbFetch,sbFetchAll}} shuffle={shuffle} baseCss={CSS} ExamScreen={ExamMode} username={user?.uid||""} onExit={home}/>;
   if(screen==="admin") return <AdminShell user={user} onLogout={logout} onHome={home}/>;
 
   if(screen==="student") {

@@ -2,7 +2,6 @@ import { useState, useEffect, useRef } from "react";
 
 const BLOCK_MAX = 40;
 const SECONDS_PER_QUESTION = 90;
-const LETTERS = ["A","B","C","D","E"];
 
 const CSS = `
 .qb{max-width:980px;width:100%;margin:0 auto;padding:22px;display:flex;flex-direction:column;gap:14px}
@@ -11,43 +10,13 @@ const CSS = `
 .qb-pad{padding:16px;display:flex;flex-direction:column;gap:12px}
 .qb-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .qb-sys{display:grid;grid-template-columns:auto 1fr auto auto;gap:10px;align-items:center;font-size:13px}
-.qb-stem{font-size:15px;line-height:1.65;white-space:pre-wrap}
-.qb-stem img{max-width:100%}
-.qb-stem table{border-collapse:collapse;margin:8px 0;white-space:normal}
-.qb-stem td{border:1px solid var(--border);padding:4px 10px;font-size:13px}
-.qb-opt{display:flex;gap:10px;text-align:left;padding:10px 12px;border:1.5px solid var(--border);border-radius:5px;background:#fff;color:var(--text);font:inherit;font-size:14px;cursor:pointer}
-.qb-opt:disabled{cursor:default}
-.qb-opt.sel{border-color:var(--teal);background:var(--ob)}
-.qb-opt.right{border-color:var(--correct);background:var(--cb)}
-.qb-opt.bad{border-color:var(--wrong);background:var(--wb)}
-.qb-exp{font-size:14px;line-height:1.65;white-space:pre-wrap}
 .qb-src{font-size:12px;color:var(--muted)}
 .qb-tag{font-size:11px;font-weight:700;background:var(--al);color:#1a1200;border-radius:3px;padding:2px 8px}
 `;
 
-// Stems may contain markdown images and pipe tables.
-function inline(text) {
-  return text.split(/(!\[[^\]]*\]\([^)]+\))/).map((part,i)=>{
-    const m=part.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
-    return m?<img key={i} alt={m[1]} src={m[2]}/>:part;
-  });
-}
-function Stem({ text }) {
-  const blocks=[];
-  for (const line of String(text).split("\n")) {
-    const table=line.trim().startsWith("|");
-    const last=blocks[blocks.length-1];
-    if(last&&last.table===table) last.lines.push(line); else blocks.push({table,lines:[line]});
-  }
-  return <div className="qb-stem">{blocks.map((b,i)=>b.table
-    ? <table key={i}><tbody>{b.lines.filter(l=>!/^[\s|:-]+$/.test(l)).map((l,r)=>
-        <tr key={r}>{l.trim().replace(/^\||\|$/g,"").split("|").map((c,j)=><td key={j}>{inline(c.trim())}</td>)}</tr>)}</tbody></table>
-    : <div key={i}>{inline(b.lines.join("\n"))}</div>)}</div>;
-}
-
 const safeUrl = u => /^https?:\/\//i.test(u||"");
 
-export default function Qbank({ api, shuffle, baseCss, onExit }) {
+export default function Qbank({ api, shuffle, baseCss, ExamScreen, username, onExit }) {
   const { sbFetch, sbFetchAll } = api;
   const [index,setIndex]=useState(null);      // [{id, system, extra}]
   const [history,setHistory]=useState({});    // question id -> latest attempt
@@ -57,15 +26,9 @@ export default function Qbank({ api, shuffle, baseCss, onExit }) {
   const [count,setCount]=useState("20");
   const [mode,setMode]=useState("tutor");
   const [scope,setScope]=useState("all");      // all | core | extra
-  const [block,setBlock]=useState(null);      // {questions, mode, endsAt}
-  const [pos,setPos]=useState(0);
-  const [picked,setPicked]=useState({});      // id -> letter
-  const [done,setDone]=useState({});          // id -> saved attempt
-  const [review,setReview]=useState(false);
-  const [timeLeft,setTimeLeft]=useState(0);
+  const [block,setBlock]=useState(null);      // {questions, mode, review, key, initial...}
   const [busy,setBusy]=useState(false);
-  const saving=useRef(false);
-
+  const attempts=useRef({});                  // question id -> attempt saved in this block
   async function load() {
     try {
       const [qs, attempts] = await Promise.all([
@@ -99,47 +62,58 @@ export default function Qbank({ api, shuffle, baseCss, onExit }) {
       const rows=await sbFetch(`qbank_questions?select=id,data,generated_on&id=in.(${ids.join(",")})`);
       const questions=ids.map(id=>rows.find(r=>r.id===id)).filter(Boolean)
         .map(r=>({ ...r.data, id:r.id, generatedOn:r.generated_on }));
-      const seconds=questions.length*SECONDS_PER_QUESTION;
-      setBlock({ questions, mode, endsAt:Date.now()+seconds*1000 });
-      setTimeLeft(seconds); setPos(0); setPicked({}); setDone({}); setReview(false); setError("");
+      attempts.current={};
+      setBlock({ questions, mode, review:false, key:Date.now(),
+        initialFlags:Object.fromEntries(questions.map(q=>[q.id,!!history[q.id]?.flagged])) });
+      setError("");
     } catch(e) { setError("Could not start the block: "+e.message); }
     finally { setBusy(false); }
   }
 
-  // Save attempts for the given questions, skipping unanswered or already saved ones.
-  async function record(questions) {
-    const rows=questions.filter(q=>picked[q.id]&&!done[q.id])
-      .map(q=>({ question_id:q.id, chosen:picked[q.id], correct:picked[q.id]===q.answer, flagged:!!history[q.id]?.flagged }));
-    if(!rows.length) return true;
-    if(saving.current) return false;
-    saving.current=true;
+  // Save answers that have not been saved yet. Each id is claimed first so it is sent once.
+  async function record(questions, answers, flags) {
+    const fresh=questions.filter(q=>answers[q.id]&&!attempts.current[q.id]);
+    if(!fresh.length) return true;
+    fresh.forEach(q=>{ attempts.current[q.id]={}; });
+    const rows=fresh.map(q=>({ question_id:q.id, chosen:answers[q.id], correct:answers[q.id]===q.answer, flagged:!!flags[q.id] }));
     try {
       const saved=await sbFetch("qbank_attempts",{ method:"POST", body:JSON.stringify(rows) });
       const byId=Object.fromEntries(saved.map(a=>[a.question_id,a]));
-      setDone(d=>({...d,...byId})); setHistory(h=>({...h,...byId})); setError("");
+      Object.assign(attempts.current,byId); setHistory(h=>({...h,...byId}));
       return true;
-    } catch(e) { setError("Answer not saved: "+e.message); return false; }
-    finally { saving.current=false; }
+    } catch(e) {
+      fresh.forEach(q=>{ delete attempts.current[q.id]; });
+      window.alert("Answer not saved: "+e.message);
+      return false;
+    }
   }
 
-  async function finishTimed() {
-    if(await record(block.questions)) { setReview(true); setPos(0); }
+  async function syncFlags(flags) {
+    for (const [id,a] of Object.entries(attempts.current)) {
+      if(!a.id||a.flagged===!!flags[id]) continue;
+      a.flagged=!!flags[id];
+      try {
+        await sbFetch(`qbank_attempts?id=eq.${a.id}`,{ method:"PATCH", body:JSON.stringify({ flagged:a.flagged }) });
+        setHistory(h=>({...h,[id]:{...a}}));
+      } catch(e) { window.alert("Flag not saved: "+e.message); }
+    }
   }
 
-  const timing = !!block&&block.mode==="timed"&&!review;
-  useEffect(()=>{
-    if(!timing) return;
-    const t=setInterval(()=>setTimeLeft(Math.max(0,Math.round((block.endsAt-Date.now())/1000))),500);
-    return ()=>clearInterval(t);
-  },[timing,block]);
-  useEffect(()=>{ if(timing&&timeLeft===0) finishTimed(); },[timing,timeLeft]); // eslint-disable-line
+  // Tutor mode saves as each answer is submitted; flags follow any saved answer.
+  async function onChange(answers, flags, submitted) {
+    if(block.mode==="tutor"&&!block.review)
+      await record(block.questions.filter(q=>submitted[q.id]), answers, flags);
+    await syncFlags(flags);
+  }
 
-  async function toggleFlag(q) {
-    const a=history[q.id];
-    try {
-      const [saved]=await sbFetch(`qbank_attempts?id=eq.${a.id}`,{ method:"PATCH", body:JSON.stringify({ flagged:!a.flagged }) });
-      setHistory(h=>({...h,[q.id]:saved}));
-    } catch(e) { setError("Flag not saved: "+e.message); }
+  // Timed blocks are saved on submit, then reopened for review.
+  async function finish(answers, flags) {
+    if(block.mode!=="timed"||block.review) return setBlock(null);
+    while(!(await record(block.questions, answers, flags))) {
+      if(!window.confirm("Try saving again?")) break;
+    }
+    setBlock({ ...block, review:true, key:block.key+1, initialAnswers:answers, initialFlags:flags,
+      initialSubmitted:Object.fromEntries(block.questions.map(q=>[q.id,true])) });
   }
 
   async function report(q) {
@@ -150,10 +124,31 @@ export default function Qbank({ api, shuffle, baseCss, onExit }) {
       await sbFetch("qbank_reports",{ method:"POST", headers:{ Prefer:"return=minimal" }, body:JSON.stringify({ question_id:q.id, reason }) });
       setIndex(list=>list.filter(x=>x.id!==q.id));
       const rest=block.questions.filter(x=>x.id!==q.id);
-      if(!rest.length) setBlock(null);
-      else { setBlock({...block,questions:rest}); setPos(p=>Math.min(p,rest.length-1)); }
-    } catch(e) { setError("Report not sent: "+e.message); }
+      setBlock(rest.length?{...block,questions:rest}:null);
+    } catch(e) { window.alert("Report not sent: "+e.message); }
   }
+
+  const panel = q => (
+    <div style={{display:"flex",flexDirection:"column",gap:6,alignItems:"flex-start",marginTop:6}}>
+      {q.extra&&<span className="qb-tag">{q.extra}</span>}
+      {(q.sources||[]).map((s,i)=><div key={i} className="qb-src">Source: {safeUrl(s.url)?<a href={s.url} target="_blank" rel="noreferrer">{s.title||s.url}</a>:s.title}</div>)}
+      <div className="qb-src">Generated {q.generatedOn}</div>
+      <button className="btn bw" onClick={()=>report(q)}>Report question</button>
+    </div>
+  );
+
+  if(block) return (
+    <>
+      <style>{CSS}</style>
+      <ExamScreen key={block.key} questions={block.questions} username={username}
+        totalTime={block.questions.length*SECONDS_PER_QUESTION}
+        practiceMode={block.mode==="tutor"||block.review}
+        onFinish={finish} onExit={()=>setBlock(null)}
+        bank={{ untimed:block.mode==="tutor"||block.review, label:block.review?"REVIEW":block.mode==="tutor"?"TUTOR":"TIMED",
+          initialAnswers:block.initialAnswers, initialFlags:block.initialFlags, initialSubmitted:block.initialSubmitted,
+          onChange, panel }}/>
+    </>
+  );
 
   const shell = body => (
     <div className="ash">
@@ -161,8 +156,7 @@ export default function Qbank({ api, shuffle, baseCss, onExit }) {
       <div className="atb">
         <div className="a-logo"><strong>ammo</strong>/<em>qbank</em></div>
         <div style={{marginLeft:"auto",display:"flex",gap:8}}>
-          {block&&<button className="btn bg sm" onClick={()=>{ if(review||window.confirm("Leave this block? Unsubmitted answers are lost.")) setBlock(null); }}>End block</button>}
-          {!block&&<button className="btn bg sm" onClick={onExit}>Back</button>}
+          <button className="btn bg sm" onClick={onExit}>Back</button>
         </div>
       </div>
       <div className="qb">
@@ -173,44 +167,6 @@ export default function Qbank({ api, shuffle, baseCss, onExit }) {
   );
 
   if(!index) return shell(!error&&<div className="em">Loading…</div>);
-
-  if(block) {
-    const q=block.questions[pos];
-    const revealed=review||(block.mode==="tutor"&&!!done[q.id]);
-    const correctCount=block.questions.filter(x=>picked[x.id]===x.answer).length;
-    const last=pos===block.questions.length-1;
-    return shell(<>
-      <div className="qb-row">
-        <b>Question {pos+1} of {block.questions.length}</b>
-        {timing&&<span>{Math.floor(timeLeft/60)}:{String(timeLeft%60).padStart(2,"0")} left</span>}
-        {review&&<span>Score {correctCount}/{block.questions.length}</span>}
-      </div>
-      <div className="card qb-pad">
-        {q.extra&&<div><span className="qb-tag">{q.extra}</span></div>}
-        <Stem text={q.stem}/>
-        {LETTERS.filter(l=>q.options[l]).map(l=>{
-          const cls=revealed?(l===q.answer?" right":picked[q.id]===l?" bad":""):picked[q.id]===l?" sel":"";
-          return <button key={l} className={"qb-opt"+cls} disabled={revealed} onClick={()=>setPicked(p=>({...p,[q.id]:l}))}>
-            <b>{l}</b><span>{q.options[l]}</span></button>;
-        })}
-        {revealed&&<>
-          <b>{!picked[q.id]?"Not answered":picked[q.id]===q.answer?"Correct":"Incorrect"}. Answer: {q.answer}</b>
-          <div className="qb-exp">{q.explanation}</div>
-          {(q.sources||[]).map((s,i)=><div key={i} className="qb-src">Source: {safeUrl(s.url)?<a href={s.url} target="_blank" rel="noreferrer">{s.title||s.url}</a>:s.title}</div>)}
-          <div className="qb-src">Generated {q.generatedOn}</div>
-        </>}
-      </div>
-      <div className="qb-row">
-        <button className="btn bw" disabled={pos===0} onClick={()=>setPos(pos-1)}>Previous</button>
-        <button className="btn bw" disabled={last} onClick={()=>setPos(pos+1)}>Next</button>
-        {block.mode==="tutor"&&!done[q.id]&&<button className="btn ba" disabled={!picked[q.id]} onClick={()=>record([q])}>Submit answer</button>}
-        {timing&&<button className="btn ba" onClick={()=>{ if(window.confirm("Submit the block?")) finishTimed(); }}>Submit block</button>}
-        {revealed&&history[q.id]&&<button className="btn bw" onClick={()=>toggleFlag(q)}>{history[q.id].flagged?"Unflag":"Flag"}</button>}
-        {revealed&&<button className="btn bw" onClick={()=>report(q)}>Report question</button>}
-        {revealed&&last&&<button className="btn bt" onClick={()=>setBlock(null)}>Finish</button>}
-      </div>
-    </>);
-  }
 
   const answered=index.filter(q=>history[q.id]);
   const right=answered.filter(q=>history[q.id].correct).length;
