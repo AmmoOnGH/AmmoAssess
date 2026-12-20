@@ -22,6 +22,7 @@ const CSS = `
 .qb-opt.bad{border-color:var(--wrong);background:var(--wb)}
 .qb-exp{font-size:14px;line-height:1.65;white-space:pre-wrap}
 .qb-src{font-size:12px;color:var(--muted)}
+.qb-tag{font-size:11px;font-weight:700;background:var(--al);color:#1a1200;border-radius:3px;padding:2px 8px}
 `;
 
 // Stems may contain markdown images and pipe tables.
@@ -48,13 +49,14 @@ const safeUrl = u => /^https?:\/\//i.test(u||"");
 
 export default function Qbank({ api, shuffle, baseCss, onExit }) {
   const { sbFetch, sbFetchAll } = api;
-  const [index,setIndex]=useState(null);      // [{id, system}]
+  const [index,setIndex]=useState(null);      // [{id, system, extra}]
   const [history,setHistory]=useState({});    // question id -> latest attempt
   const [error,setError]=useState("");
   const [status,setStatus]=useState("unused");
   const [systems,setSystems]=useState([]);    // empty = all
   const [count,setCount]=useState("20");
   const [mode,setMode]=useState("tutor");
+  const [scope,setScope]=useState("all");      // all | core | extra
   const [block,setBlock]=useState(null);      // {questions, mode, endsAt}
   const [pos,setPos]=useState(0);
   const [picked,setPicked]=useState({});      // id -> letter
@@ -67,10 +69,10 @@ export default function Qbank({ api, shuffle, baseCss, onExit }) {
   async function load() {
     try {
       const [qs, attempts] = await Promise.all([
-        sbFetchAll("qbank_questions?select=id,system:data->>system&retired=eq.false&order=generated_on.asc,id.asc"),
+        sbFetchAll("qbank_questions?select=id,system:data->>system,extra:data->>extra&retired=eq.false&order=generated_on.asc,id.asc"),
         sbFetchAll("qbank_attempts?select=id,question_id,correct,flagged&order=answered_at.asc,id.asc"),
       ]);
-      setIndex(qs.map(q=>({ id:q.id, system:q.system||"other" })));
+      setIndex(qs.map(q=>({ id:q.id, system:q.system||"other", extra:q.extra||"" })));
       setHistory(Object.fromEntries(attempts.map(a=>[a.question_id,a])));
       setError("");
     } catch(e) { setError("Could not load the qbank: "+e.message); }
@@ -79,6 +81,8 @@ export default function Qbank({ api, shuffle, baseCss, onExit }) {
 
   const matches = q => {
     if(systems.length&&!systems.includes(q.system)) return false;
+    if(scope==="core"&&q.extra) return false;
+    if(scope==="extra"&&!q.extra) return false;
     const h=history[q.id];
     if(status==="unused") return !h;
     if(status==="incorrect") return !!h&&!h.correct;
@@ -182,6 +186,7 @@ export default function Qbank({ api, shuffle, baseCss, onExit }) {
         {review&&<span>Score {correctCount}/{block.questions.length}</span>}
       </div>
       <div className="card qb-pad">
+        {q.extra&&<div><span className="qb-tag">{q.extra}</span></div>}
         <Stem text={q.stem}/>
         {LETTERS.filter(l=>q.options[l]).map(l=>{
           const cls=revealed?(l===q.answer?" right":picked[q.id]===l?" bad":""):picked[q.id]===l?" sel":"";
@@ -229,6 +234,11 @@ export default function Qbank({ api, shuffle, baseCss, onExit }) {
                 <select value={status} onChange={e=>setStatus(e.target.value)}>
                   <option value="unused">Unused</option><option value="incorrect">Incorrect</option>
                   <option value="flagged">Flagged</option><option value="all">All</option>
+                </select></div>
+              <div className="fi"><label>Objectives</label>
+                <select value={scope} onChange={e=>setScope(e.target.value)}>
+                  <option value="all">All</option><option value="core">Year 4 knowledge</option>
+                  <option value="extra">Year 5, skills and behaviours</option>
                 </select></div>
               <div className="fi"><label>How many (max {BLOCK_MAX})</label>
                 <input type="number" min="1" max={BLOCK_MAX} value={count} onChange={e=>setCount(e.target.value)}/></div>
