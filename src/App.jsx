@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import Qbank from "./Qbank.jsx";
+import AdminHome from "./AdminHome.jsx";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // STORAGE HELPERS
@@ -2073,7 +2074,7 @@ function HomeChoice({ user, onPick, onLogout }) {
         <div className="sl-body">
           <div className="sl-user-banner"><strong>You are logged in as user {user.uid}</strong></div>
           <div className="sl-actions">
-            <button className="lp-btn" onClick={()=>onPick(user.role==="admin"?"admin":"student")}>{user.role==="admin"?"Admin":"Exams"}</button>
+            <button className="lp-btn" onClick={()=>onPick("student")}>Exams</button>
             <button className="lp-btn" onClick={()=>onPick("qbank")}>Qbank</button>
             <button className="lp-btn" style={{background:"rgb(0,30,53)",borderColor:"rgb(0,30,53)"}} onClick={onLogout}>Logout</button>
           </div>
@@ -2083,11 +2084,13 @@ function HomeChoice({ user, onPick, onLogout }) {
   );
 }
 
-function StudentLanding({ user, exams, onPrepare, onStart, onLogout }) {
+function StudentLanding({ user, exams, onPrepare, onStart, onHome, onLogout }) {
   const [pin,setPin]=useState("");
   const [loadingQs,setLoadingQs]=useState(false);
 
-  const assignedExam=exams.find(e=>e.id===(user.assignedExam||""))||null;
+  const isAdmin=user.role==="admin";
+  const [chosen,setChosen]=useState("");
+  const assignedExam=exams.find(e=>e.id===(isAdmin?chosen:user.assignedExam||""))||null;
 
   function beginExam() {
     if(!assignedExam||loadingQs) return;
@@ -2103,7 +2106,7 @@ function StudentLanding({ user, exams, onPrepare, onStart, onLogout }) {
   }
 
   useEffect(()=>{
-    if(!assignedExam) return;
+    if(!assignedExam||isAdmin) return;
     const t=setTimeout(beginExam, 5500);
     return ()=>clearTimeout(t);
   },[assignedExam?.id]);
@@ -2123,12 +2126,15 @@ function StudentLanding({ user, exams, onPrepare, onStart, onLogout }) {
             <strong>You are logged in as user {user.uid}</strong>
             <span>If this is not you, please log out and log back in with your provided user ID</span>
           </div>
-          <div className="sl-wait">{assignedExam?"Please wait, you will be automatically connected when your exam is opened":"No exam has been assigned to your account"}</div>
+          <div className="sl-wait">{isAdmin?"Choose an exam, then press Start":assignedExam?"Please wait, you will be automatically connected when your exam is opened":"No exam has been assigned to your account"}</div>
           <div className="sl-f">
             <label>Choose exam</label>
-            <select value={assignedExam?.id||""} disabled>
-              {!assignedExam&&<option value="">— No exam assigned —</option>}
-              {assignedExam&&<option value={assignedExam.id}>{assignedExam.name}</option>}
+            <select value={assignedExam?.id||""} disabled={!isAdmin} onChange={e=>setChosen(e.target.value)}>
+              {isAdmin
+                ?<><option value="">— Choose an exam —</option>{exams.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</>
+                :assignedExam
+                  ?<option value={assignedExam.id}>{assignedExam.name}</option>
+                  :<option value="">— No exam assigned —</option>}
             </select>
           </div>
           <div className="sl-f">
@@ -2136,6 +2142,8 @@ function StudentLanding({ user, exams, onPrepare, onStart, onLogout }) {
             <input type="password" value={pin} onChange={e=>setPin(e.target.value)} placeholder=""/>
           </div>
           <div className="sl-actions">
+            {isAdmin&&<button className="lp-btn" disabled={!assignedExam||loadingQs} onClick={beginExam}>Start exam</button>}
+            <button className="lp-btn" onClick={onHome}>Home</button>
             <button className="lp-btn" style={{background:"rgb(0,30,53)",borderColor:"rgb(0,30,53)"}} onClick={onLogout}>
               Logout
             </button>
@@ -2163,15 +2171,15 @@ export default function App() {
   const [loadingExam,setLoadingExam]=useState(false);
   const [examDataReady,setExamDataReady]=useState(false);
 
-  // When a student logs in, load all exams from Supabase
+  // Load exams whenever the student screen opens
   useEffect(()=>{
-    if(!user||user.role==="admin") return;
+    if(!user||screen!=="student") return;
     setLoadingExam(true);
     dbLoadExams()
       .then(exs=>{ setStudentExam(exs); })
       .catch(e=>alert("Failed to load exams: "+e.message))
       .finally(()=>setLoadingExam(false));
-  },[user]);
+  },[user,screen]);
 
   function login(u){setUser(u);setScreen("home");}
   function logout(){signOut();setUser(null);setScreen("login");setResults(null);setStudentExam(null);}
@@ -2211,11 +2219,13 @@ export default function App() {
     setResults({a,f});
     setScreen("results");
   }
-  function returnHome(){setResults(null);setScreen(user?.role==="admin"?"admin":"student");}
+  function returnHome(){setResults(null);setScreen("student");}
   function home(){setScreen("home");}
 
   if(screen==="login") return <LoginPage onLogin={login}/>;
-  if(screen==="home") return <HomeChoice user={user} onPick={setScreen} onLogout={logout}/>;
+  if(screen==="home") return user.role==="admin"
+    ? <AdminHome user={user} sbFetch={sbFetch} baseCss={CSS} onPick={setScreen} onLogout={logout}/>
+    : <HomeChoice user={user} onPick={setScreen} onLogout={logout}/>;
   if(screen==="qbank") return <Qbank api={{sbFetch,sbFetchAll}} shuffle={shuffle} baseCss={CSS} onExit={home}/>;
   if(screen==="admin") return <AdminShell user={user} onLogout={logout} onHome={home}/>;
 
@@ -2226,7 +2236,7 @@ export default function App() {
       </div>
     );
     const allExams=studentExam||[];
-    return <StudentLanding user={user} exams={allExams} onPrepare={prepareExam} onStart={startExam} onLogout={logout}/>;
+    return <StudentLanding user={user} exams={allExams} onPrepare={prepareExam} onStart={startExam} onHome={home} onLogout={logout}/>;
   }
 
   if(screen==="loading") return <LoadingScreen dataReady={examDataReady} onReady={()=>setScreen("exam")}/>;
